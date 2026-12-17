@@ -12,8 +12,8 @@
         "changelog": "Choose which series are analyzed (settings: Series); fast mode with two titles at once and shorter pauses between Shazam requests; progress shows both running titles.",
         "targetAbi": "12.4.0.0",
         "sourceUrl": "https://raw.githubusercontent.com/AloneArcticBear/jellyfin-plugin-soundtrack-finder/main/releases_claude/v1.6.0.0/soundtrack-finder_1.6.0.0_claude.zip",
-        "checksum": "PENDING",
-        "timestamp": "PENDING"
+        "checksum": "d7398e94b97183ac647ddd5795eeba3b",
+        "timestamp": "2026-12-17T00:04:59Z"
       },
       {
         "version": "1.5.0.0",
