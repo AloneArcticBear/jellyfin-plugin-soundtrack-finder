@@ -2,7 +2,7 @@
 // Soundtrack Finder dashboard page: progress, title list, timeline editor, settings.
 
 const pluginId = '5f3c1a2e-9b7d-4c1e-a8f2-6d0e3b9c7a41';
-const cfgNumbers = ['SnippetSpacingSeconds', 'SnippetLengthSeconds', 'RequestDelayMs', 'MaxRequestsPerItem', 'MusicSensitivity', 'MaxItemsPerRun', 'ExportFadeSeconds', 'ExportBitrateKbps', 'NowPlayingSeconds'];
+const cfgNumbers = ['SnippetSpacingSeconds', 'SnippetLengthSeconds', 'RequestDelayMs', 'MaxRequestsPerItem', 'MusicSensitivity', 'MaxItemsPerRun', 'FastRequestDelayMs', 'ExportFadeSeconds', 'ExportBitrateKbps', 'NowPlayingSeconds'];
 const cfgTexts = ['MusicExportPath', 'ExportAlbumArtist', 'PublicUrl'];
 
 const RULER_H = 26;
@@ -351,6 +351,7 @@ export default function (view) {
             $('#stfTotalBar').style.width = pct + '%';
             if (s.currentItem) {
                 $('#stfCurrent').textContent = T(s.taskRunning ? 'status.runningTask' : 'status.running', { item: s.currentItem, phase: s.phase, pct: Math.round(s.progress * 100) })
+                    + (s.fastMode ? ' · ' + T('status.fast') : '')
                     + (s.queue ? ' · ' + T('status.queue', { n: s.queue }) : '');
                 $('#stfItemBar').style.width = Math.round(s.progress * 100) + '%';
             } else {
@@ -515,14 +516,14 @@ export default function (view) {
             if (q && !i.name.toLowerCase().includes(q)) return false;
             if (st.filter === 'songs') return i.songs > 0;
             if (st.filter === 'nomatch') return i.analyzed && i.songs === 0;
-            if (st.filter === 'open') return !i.analyzed;
+            if (st.filter === 'open') return !i.analyzed && !i.skipped;
             return true;
         });
         const openId = st.item && st.item.id;
         $('#stfItems').innerHTML = list.length ? list.map(i => `
             <tr class="stf-row${i.id === openId ? ' sel' : ''}" data-id="${esc(i.id)}">
                 <td>${esc(i.name)}${i.error ? ` <span class="stf-small">⚠ ${esc(i.error)}</span>` : ''}</td>
-                <td class="stf-small">${esc(i.analyzed ? (i.songs ? Tn('count.songs', i.songs) : T('list.noMatches')) : T('list.notAnalyzed'))}${i.exported ? esc(T('list.inJellyfin', { n: i.exported })) : ''}</td>
+                <td class="stf-small">${esc(i.analyzed ? (i.songs ? Tn('count.songs', i.songs) : T('list.noMatches')) : T(i.skipped ? 'list.skipped' : 'list.notAnalyzed'))}${i.exported ? esc(T('list.inJellyfin', { n: i.exported })) : ''}</td>
                 <td style="text-align:right"><button type="button" class="stf-b stf-an stf-admin" data-id="${esc(i.id)}">${esc(T(i.analyzed ? 'list.reanalyze' : 'list.analyze'))}</button></td>
             </tr>`).join('') : `<tr><td class="stf-small">${esc(T('list.empty'))}</td></tr>`;
     }
@@ -1375,15 +1376,20 @@ export default function (view) {
 
     // ===================== settings =====================
     async function loadConfig() {
-        const [config, libs] = await Promise.all([
+        const [config, libs, series] = await Promise.all([
             ApiClient.getPluginConfiguration(pluginId),
-            call('GET', 'Libraries', undefined, true)
+            call('GET', 'Libraries', undefined, true),
+            call('GET', 'Series', undefined, true).catch(() => [])
         ]);
         cfgNumbers.forEach(f => { $('#' + f).value = config[f]; });
         cfgTexts.forEach(f => { $('#' + f).value = config[f] || ''; });
         $('#WriteToOverview').checked = config.WriteToOverview;
         $('#OverviewLink').checked = config.OverviewLink;
         $('#NowPlayingEnabled').checked = config.NowPlayingEnabled;
+        $('#FastMode').checked = !!config.FastMode;
+        $('#stfSeries').innerHTML = series.length ? series.map(x => `
+            <label><input is="emby-checkbox" type="checkbox" class="stf-series" value="${esc(x.id)}" ${x.excluded ? '' : 'checked'}><span>${esc(x.name)} <span class="stf-small">(${esc(T('set.seriesCount', { done: x.analyzed, total: x.episodes }))})</span></span></label>`).join('')
+            : `<div class="stf-small">${esc(T('set.seriesNone'))}</div>`;
         const tl = $('#TextLanguage');
         tl.innerHTML = `<option value="">${esc(T('set.textLanguageAuto'))}</option>`
             + Object.entries(LANGS).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join('');
@@ -1406,6 +1412,8 @@ export default function (view) {
             config.WriteToOverview = $('#WriteToOverview').checked;
             config.OverviewLink = $('#OverviewLink').checked;
             config.NowPlayingEnabled = $('#NowPlayingEnabled').checked;
+            config.FastMode = $('#FastMode').checked;
+            if (view.querySelector('.stf-series')) config.ExcludedSeriesIds = [...view.querySelectorAll('.stf-series:not(:checked)')].map(c => c.value);
             config.TextLanguage = $('#TextLanguage').value || '';
             config.ExcludePatterns = $('#ExcludePatterns').value.split('\n').map(x => x.trim()).filter(Boolean);
             config.LibraryIds = [...view.querySelectorAll('.stf-lib:checked')].map(c => c.value);

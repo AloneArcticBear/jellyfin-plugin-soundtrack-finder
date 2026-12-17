@@ -59,7 +59,7 @@ Docker example:
 ```bash
 cd /path/to/jellyfin/config/plugins
 rm -rf SoundtrackFinder_1.*
-unzip ~/SoundtrackFinder_1.5.0.0_claude.zip -d .
+unzip ~/SoundtrackFinder_1.6.0.0_claude.zip -d .
 docker restart jellyfin
 ```
 
@@ -138,11 +138,13 @@ When a recognized song starts, Jellyfin Web shows a short note such as `🎵 Art
 | Setting | Default | Meaning |
 |---|---|---|
 | Libraries | none | Libraries included in the nightly scan |
+| Series | all checked | Uncheck a series to skip its episodes in the nightly run and in "Analyze all open titles now"; new series are included automatically, single episodes can still be analyzed by hand |
 | Sample spacing / length | 25 s / 12 s | How often and how long audio is sampled inside music sections |
 | Pause between requests | 4000 ms | Delay between Shazam requests |
 | Max requests per title | 250 | Upper limit per movie or episode |
 | Music sensitivity | 5 | 1 = strict, 10 = check everything |
 | Max titles per night | 0 (unlimited) | Spreads large libraries over several nights |
+| Fast mode | off | Two titles at once and a shorter pause between Shazam requests (1500 ms by default); uses more CPU and Shazam may throttle |
 | Write to overview / link | on / on | Song block in the description, with a link to the timeline |
 | Public URL | `JELLYFIN_PublishedServerUrl` | Base URL for links in descriptions |
 | Now playing | on, 6 s | Pop-up while watching |

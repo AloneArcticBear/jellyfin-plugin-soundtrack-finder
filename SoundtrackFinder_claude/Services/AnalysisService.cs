@@ -40,14 +40,18 @@ public sealed class AnalysisService : IHostedService, IDisposable
     private readonly MusicExporter _exporter;
     private readonly ILogger<AnalysisService> _logger;
 
-    private readonly SemaphoreSlim _runLock = new(1, 1);
+    // at most two analyses at once (fast mode); outside fast mode they also need the exclusive lock
+    private const int MaxParallel = 2;
+    private readonly SemaphoreSlim _runLock = new(MaxParallel, MaxParallel);
+    private readonly SemaphoreSlim _exclusiveLock = new(1, 1);
+    private readonly ConcurrentDictionary<Guid, RunInfo> _running = new();
     private readonly SemaphoreSlim _maintenanceLock = new(1, 1);
     private readonly ConcurrentQueue<Guid> _queue = new();
     private readonly SemaphoreSlim _queueSignal = new(0);
     private readonly ConcurrentDictionary<Guid, byte> _selfUpdates = new();
     private CancellationTokenSource _stopCts = new();
     private CancellationTokenSource? _workerCts;
-    private Task? _worker;
+    private Task[] _workers = Array.Empty<Task>();
 
     /// <summary>Initializes a new instance of the <see cref="AnalysisService"/> class.</summary>
     public AnalysisService(ILibraryManager libraryManager, IMediaEncoder mediaEncoder, IApplicationPaths paths, ShazamClient shazam, ResultStore store, MusicExporter exporter, ILogger<AnalysisService> logger, IServerConfigurationManager? serverConfig = null)
@@ -66,17 +70,34 @@ public sealed class AnalysisService : IHostedService, IDisposable
         _logger = logger;
     }
 
-    /// <summary>Gets the name of the title currently analyzed.</summary>
-    public string? CurrentItem { get; private set; }
+    /// <summary>Gets the name(s) of the title(s) currently analyzed (two in fast mode, joined with " + ").</summary>
+    public string? CurrentItem
+    {
+        get
+        {
+            var runs = Runs();
+            return runs.Count == 0 ? null : string.Join(" + ", runs.Select(r => r.Name));
+        }
+    }
 
-    /// <summary>Gets the current phase (text key: phase.idle / phase.music / phase.shazam).</summary>
-    public string Phase { get; private set; } = "phase.idle";
+    /// <summary>Gets the current phase of the oldest running analysis (text key: phase.idle / phase.music / phase.shazam).</summary>
+    public string Phase => Runs().FirstOrDefault()?.Phase ?? "phase.idle";
 
-    /// <summary>Gets the number of Shazam samples of the current title (for phase.shazam).</summary>
-    public int PhaseCount { get; private set; }
+    /// <summary>Gets the number of Shazam samples of the oldest running analysis (for phase.shazam).</summary>
+    public int PhaseCount => Runs().FirstOrDefault()?.PhaseCount ?? 0;
 
-    /// <summary>Gets the progress of the current title (0..1).</summary>
-    public double CurrentProgress { get; private set; }
+    /// <summary>Gets the progress of the running analyses (0..1, average if two run at once).</summary>
+    public double CurrentProgress
+    {
+        get
+        {
+            var runs = Runs();
+            return runs.Count == 0 ? 0 : runs.Average(r => r.Progress);
+        }
+    }
+
+    /// <summary>Gets the running analyses, oldest first.</summary>
+    public IReadOnlyList<RunInfo> Runs() => _running.Values.OrderBy(r => r.Started).ToList();
 
     /// <summary>Gets a value indicating whether the nightly task is running.</summary>
     public bool TaskRunning { get; private set; }
@@ -114,6 +135,47 @@ public sealed class AnalysisService : IHostedService, IDisposable
         return _libraryManager.GetItemList(query).Where(i => !string.IsNullOrEmpty(i.Path)).ToList();
     }
 
+    /// <summary>Ids of the series switched off in the settings.</summary>
+    private static HashSet<Guid> ExcludedSeries()
+        => (Config.ExcludedSeriesIds ?? Array.Empty<string>())
+            .Select(s => Guid.TryParse(s, out var g) ? g : Guid.Empty)
+            .Where(g => g != Guid.Empty)
+            .ToHashSet();
+
+    /// <summary>Gets a value indicating whether an item belongs to a series that is not analyzed automatically.</summary>
+    public static bool IsSkipped(BaseItem item) => IsSkipped(item, ExcludedSeries());
+
+    private static bool IsSkipped(BaseItem item, HashSet<Guid> excluded)
+        => excluded.Count > 0 && item is Episode ep && excluded.Contains(ep.SeriesId);
+
+    /// <summary>Eligible items minus the episodes of switched-off series (what the nightly task and "analyze all" work on).</summary>
+    public IReadOnlyList<BaseItem> GetAnalyzableItems()
+    {
+        var excluded = ExcludedSeries();
+        return GetEligibleItems().Where(i => !IsSkipped(i, excluded)).ToList();
+    }
+
+    /// <summary>All series with eligible episodes, for the settings (name, episode count, analyzed, switched off).</summary>
+    public IReadOnlyList<SeriesInfo> GetSeries()
+    {
+        var excluded = ExcludedSeries();
+        var analyzed = _store.All().Where(r => r.Analyzed).Select(r => r.ItemId).ToHashSet();
+        return GetEligibleItems()
+            .OfType<Episode>()
+            .Where(e => e.SeriesId != Guid.Empty)
+            .GroupBy(e => e.SeriesId)
+            .Select(g => new SeriesInfo
+            {
+                Id = g.Key,
+                Name = g.First().SeriesName ?? g.Key.ToString("N", System.Globalization.CultureInfo.InvariantCulture),
+                Episodes = g.Count(),
+                Analyzed = g.Count(e => analyzed.Contains(e.Id)),
+                Excluded = excluded.Contains(g.Key)
+            })
+            .OrderBy(s => s.Name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
     /// <summary>Gets a display name for an item.</summary>
     public static string DisplayName(BaseItem item)
     {
@@ -131,7 +193,7 @@ public sealed class AnalysisService : IHostedService, IDisposable
         var done = includeAnalyzed ? new HashSet<Guid>() : _store.All().Where(r => r.Analyzed).Select(r => r.ItemId).ToHashSet();
         var queued = _queue.ToHashSet();
         int n = 0;
-        foreach (var i in GetEligibleItems().Where(i => !done.Contains(i.Id)))
+        foreach (var i in GetAnalyzableItems().Where(i => !done.Contains(i.Id)))
         {
             if (queued.Add(i.Id))
             {
@@ -176,30 +238,32 @@ public sealed class AnalysisService : IHostedService, IDisposable
     public async Task RunScheduledAsync(IProgress<double> progress, CancellationToken ct)
     {
         var done = _store.All().Where(r => r.Analyzed).Select(r => r.ItemId).ToHashSet();
-        var todo = GetEligibleItems().Where(i => !done.Contains(i.Id)).ToList();
+        var todo = GetAnalyzableItems().Where(i => !done.Contains(i.Id)).ToList();
         if (Config.MaxItemsPerRun > 0)
         {
             todo = todo.Take(Config.MaxItemsPerRun).ToList();
         }
 
         TaskRunning = true;
+        int finished = 0;
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _stopCts.Token);
         try
         {
-            for (int i = 0; i < todo.Count; i++)
+            // fast mode: two titles at once (AnalyzeAsync limits the total to two, queue included)
+            var options = new ParallelOptions
             {
-                ct.ThrowIfCancellationRequested();
-                using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _stopCts.Token);
-                try
-                {
-                    await AnalyzeAsync(todo[i], linked.Token).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-                {
-                    break; // stopped by user
-                }
-
-                progress.Report(100.0 * (i + 1) / todo.Count);
-            }
+                MaxDegreeOfParallelism = Config.FastMode ? MaxParallel : 1,
+                CancellationToken = linked.Token
+            };
+            await Parallel.ForEachAsync(todo, options, async (item, token) =>
+            {
+                await AnalyzeAsync(item, token).ConfigureAwait(false);
+                progress.Report(100.0 * Interlocked.Increment(ref finished) / todo.Count);
+            }).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            // stopped by user
         }
         finally
         {
@@ -210,21 +274,47 @@ public sealed class AnalysisService : IHostedService, IDisposable
     /// <summary>Analyzes one item (exclusive).</summary>
     public async Task AnalyzeAsync(BaseItem item, CancellationToken ct)
     {
-        await _runLock.WaitAsync(ct).ConfigureAwait(false);
-        var sw = Stopwatch.StartNew();
         var cfg = Config;
-        int requests = 0;
+        bool exclusive = false;
+        await _runLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            CurrentItem = DisplayName(item);
-            CurrentProgress = 0;
-            Phase = "phase.music";
-            _logger.LogInformation("Soundtrack Finder analysiert {Name}", CurrentItem);
+            if (!cfg.FastMode)
+            {
+                await _exclusiveLock.WaitAsync(ct).ConfigureAwait(false);
+                exclusive = true;
+            }
+        }
+        catch
+        {
+            _runLock.Release();
+            throw;
+        }
+
+        // the same title twice at once (nightly task + queue) would write the same result twice
+        var run = new RunInfo { Name = DisplayName(item), Phase = "phase.music" };
+        if (!_running.TryAdd(item.Id, run))
+        {
+            if (exclusive)
+            {
+                _exclusiveLock.Release();
+            }
+
+            _runLock.Release();
+            return;
+        }
+
+        var sw = Stopwatch.StartNew();
+        int requests = 0;
+        int delayMs = cfg.FastMode ? Math.Clamp(cfg.FastRequestDelayMs, 500, Math.Max(500, cfg.RequestDelayMs)) : cfg.RequestDelayMs;
+        try
+        {
+            _logger.LogInformation("Soundtrack Finder analysiert {Name}{Fast}", run.Name, cfg.FastMode ? " (Schnell-Modus)" : string.Empty);
 
             double duration = item.RunTimeTicks.HasValue ? TimeSpan.FromTicks(item.RunTimeTicks.Value).TotalSeconds : 0;
             int len = Math.Clamp(cfg.SnippetLengthSeconds, 4, 14);
             var scan = await AudioScanner.ScanAsync(
-                FfmpegPath, item.Path, len, Math.Max(5, cfg.SnippetSpacingSeconds), cfg.MusicSensitivity, duration, p => CurrentProgress = p * 0.4, ct).ConfigureAwait(false);
+                FfmpegPath, item.Path, len, Math.Max(5, cfg.SnippetSpacingSeconds), cfg.MusicSensitivity, duration, p => run.Progress = p * 0.4, ct).ConfigureAwait(false);
             var snippets = scan.Snippets;
 
             // too many candidates -> take an even subset
@@ -234,8 +324,8 @@ public sealed class AnalysisService : IHostedService, IDisposable
                 snippets = Enumerable.Range(0, cfg.MaxRequestsPerItem).Select(i => snippets[(int)(i * step)]).ToList();
             }
 
-            PhaseCount = snippets.Count;
-            Phase = "phase.shazam";
+            run.PhaseCount = snippets.Count;
+            run.Phase = "phase.shazam";
             var hits = new List<(double Time, ShazamMatch Match)>();
             var snippetInfos = new List<SnippetInfo>();
             for (int i = 0; i < snippets.Count; i++)
@@ -243,7 +333,7 @@ public sealed class AnalysisService : IHostedService, IDisposable
                 ct.ThrowIfCancellationRequested();
                 try
                 {
-                    var m = await _shazam.RecognizeAsync(snippets[i].SignatureUri, snippets[i].SampleMs, cfg.RequestDelayMs, ct).ConfigureAwait(false);
+                    var m = await _shazam.RecognizeAsync(snippets[i].SignatureUri, snippets[i].SampleMs, delayMs, ct).ConfigureAwait(false);
                     requests++;
                     bool excluded = m != null && IsExcluded(m.Artist, m.Title);
                     snippetInfos.Add(new SnippetInfo
@@ -263,7 +353,7 @@ public sealed class AnalysisService : IHostedService, IDisposable
                     _logger.LogWarning(ex, "Shazam-Anfrage fehlgeschlagen");
                 }
 
-                CurrentProgress = 0.4 + (0.6 * (i + 1) / Math.Max(1, snippets.Count));
+                run.Progress = 0.4 + (0.6 * (i + 1) / Math.Max(1, snippets.Count));
             }
 
             var auto = MergeHits(hits, len, Math.Max(5, cfg.SnippetSpacingSeconds));
@@ -312,7 +402,7 @@ public sealed class AnalysisService : IHostedService, IDisposable
             }
 
             await ApplyOverviewAsync(item, result, ct).ConfigureAwait(false);
-            _logger.LogInformation("Soundtrack Finder: {Name} fertig, {Count} Songs", CurrentItem, result.VisibleSongs.Count());
+            _logger.LogInformation("Soundtrack Finder: {Name} fertig, {Count} Songs", run.Name, result.VisibleSongs.Count());
         }
         catch (OperationCanceledException)
         {
@@ -332,9 +422,12 @@ public sealed class AnalysisService : IHostedService, IDisposable
         }
         finally
         {
-            CurrentItem = null;
-            CurrentProgress = 0;
-            Phase = "phase.idle";
+            _running.TryRemove(item.Id, out _);
+            if (exclusive)
+            {
+                _exclusiveLock.Release();
+            }
+
             _runLock.Release();
         }
     }
@@ -669,7 +762,9 @@ public sealed class AnalysisService : IHostedService, IDisposable
     {
         _libraryManager.ItemUpdated += OnItemUpdated;
         _workerCts = new CancellationTokenSource();
-        _worker = Task.Run(() => WorkerLoop(_workerCts.Token), CancellationToken.None);
+        // two workers: in fast mode both analyze at once, otherwise the second waits for the exclusive lock
+        var token = _workerCts.Token;
+        _workers = Enumerable.Range(0, MaxParallel).Select(_ => Task.Run(() => WorkerLoop(token), CancellationToken.None)).ToArray();
         _ = Task.Run(() => RefreshAllOverviewsAsync(TimeSpan.FromSeconds(60), _workerCts.Token), CancellationToken.None);
         if (Plugin.Instance != null)
         {
@@ -689,11 +784,11 @@ public sealed class AnalysisService : IHostedService, IDisposable
 
         _workerCts?.Cancel();
         _stopCts.Cancel();
-        if (_worker != null)
+        foreach (var w in _workers)
         {
             try
             {
-                await _worker.ConfigureAwait(false);
+                await w.ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -707,7 +802,46 @@ public sealed class AnalysisService : IHostedService, IDisposable
         _workerCts?.Dispose();
         _stopCts.Dispose();
         _runLock.Dispose();
+        _exclusiveLock.Dispose();
         _maintenanceLock.Dispose();
         _queueSignal.Dispose();
     }
+}
+
+/// <summary>State of one running analysis (for the progress display).</summary>
+public sealed class RunInfo
+{
+    /// <summary>Gets or sets the display name of the title.</summary>
+    public string Name { get; set; } = string.Empty;
+
+    /// <summary>Gets or sets the phase (text key).</summary>
+    public string Phase { get; set; } = "phase.idle";
+
+    /// <summary>Gets or sets the number of Shazam samples.</summary>
+    public int PhaseCount { get; set; }
+
+    /// <summary>Gets or sets the progress (0..1).</summary>
+    public double Progress { get; set; }
+
+    /// <summary>Gets the start time.</summary>
+    public DateTime Started { get; } = DateTime.UtcNow;
+}
+
+/// <summary>A series in the settings list.</summary>
+public sealed class SeriesInfo
+{
+    /// <summary>Gets or sets the series id.</summary>
+    public Guid Id { get; set; }
+
+    /// <summary>Gets or sets the series name.</summary>
+    public string Name { get; set; } = string.Empty;
+
+    /// <summary>Gets or sets the number of episodes.</summary>
+    public int Episodes { get; set; }
+
+    /// <summary>Gets or sets the number of analyzed episodes.</summary>
+    public int Analyzed { get; set; }
+
+    /// <summary>Gets or sets a value indicating whether the series is switched off.</summary>
+    public bool Excluded { get; set; }
 }

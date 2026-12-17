@@ -147,7 +147,7 @@ public class SoundtrackController : ControllerBase
     [Authorize(Policy = Policies.RequiresElevation)]
     public ActionResult<object> Status()
     {
-        var eligible = _service.GetEligibleItems();
+        var eligible = _service.GetAnalyzableItems();
         var results = _store.All().ToDictionary(r => r.ItemId);
         int analyzed = eligible.Count(i => results.TryGetValue(i.Id, out var r) && r.Analyzed);
         var times = results.Values.Where(r => r.Analyzed && r.Error == null && r.AnalysisSeconds > 0).Select(r => r.AnalysisSeconds).ToList();
@@ -165,6 +165,8 @@ public class SoundtrackController : ControllerBase
             phase = Loc.T(Lang, _service.Phase, ("n", _service.PhaseCount)),
             progress = _service.CurrentProgress,
             taskRunning = _service.TaskRunning,
+            fastMode = Config.FastMode,
+            running = _service.Runs().Select(r => new { name = r.Name, progress = r.Progress }).ToList(),
             queue = _service.QueueLength,
             exportRunning = _exporter.AllRunning,
             exportDone = _exporter.AllDone,
@@ -308,6 +310,21 @@ public class SoundtrackController : ControllerBase
             .Select(f => new { id = f.ItemId, name = f.Name })
             .ToList();
 
+    /// <summary>All series with episodes, for switching series on/off in the settings.</summary>
+    [HttpGet("Series")]
+    [Authorize(Policy = Policies.RequiresElevation)]
+    public ActionResult<object> Series()
+        => _service.GetSeries()
+            .Select(s => new
+            {
+                id = s.Id.ToString("N", System.Globalization.CultureInfo.InvariantCulture),
+                name = s.Name,
+                episodes = s.Episodes,
+                analyzed = s.Analyzed,
+                excluded = s.Excluded
+            })
+            .ToList();
+
     /// <summary>All eligible titles with their state.</summary>
     [HttpGet("Items")]
     public ActionResult<object> Items()
@@ -322,6 +339,7 @@ public class SoundtrackController : ControllerBase
                     id = i.Id,
                     name = AnalysisService.DisplayName(i),
                     analyzed = r?.Analyzed ?? false,
+                    skipped = AnalysisService.IsSkipped(i),
                     songs = r?.VisibleSongs.Count() ?? 0,
                     exported = r?.VisibleSongs.Count(s => !string.IsNullOrEmpty(s.ExportedPath)) ?? 0,
                     error = r?.Error,

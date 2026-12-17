@@ -8,6 +8,14 @@
     "category": "Metadata",
     "versions": [
       {
+        "version": "1.6.0.0",
+        "changelog": "Choose which series are analyzed (settings: Series); fast mode with two titles at once and shorter pauses between Shazam requests; progress shows both running titles.",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://raw.githubusercontent.com/AloneArcticBear/jellyfin-plugin-soundtrack-finder/main/releases_claude/v1.6.0.0/soundtrack-finder_1.6.0.0_claude.zip",
+        "checksum": "PENDING",
+        "timestamp": "PENDING"
+      },
+      {
         "version": "1.5.0.0",
         "changelog": "Preview images from the movie above the timeline (can be turned off); 'Search on Spotify' and 'Search on YouTube' links.",
         "targetAbi": "12.4.0.0",

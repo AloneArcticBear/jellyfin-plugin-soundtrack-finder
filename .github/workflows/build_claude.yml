@@ -1,0 +1,74 @@
+# claude: builds the plugin when its source changes and the current version has no ZIPs yet.
+# Puts both ZIPs into releases_claude/v<version>/ and fills in checksum + timestamp in
+# manifest_claude.json and meta.json (entries marked "PENDING"), then commits them.
+# Pushes made with GITHUB_TOKEN do not start workflows again, so this cannot loop.
+name: Build
+
+on:
+  push:
+    branches: [main]
+    paths: ['SoundtrackFinder_claude/**', 'manifest_claude.json']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version
+        id: v
+        run: |
+          VER=$(grep -oP '(?<=<AssemblyVersion>)[^<]+' SoundtrackFinder_claude/Jellyfin.Plugin.SoundtrackFinder.csproj)
+          echo "ver=$VER" >> "$GITHUB_OUTPUT"
+          if ls "releases_claude/v$VER"/*.zip > /dev/null 2>&1; then
+            echo "ZIPs for $VER already exist - nothing to do"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-dotnet@v4
+        if: steps.v.outputs.skip != 'true'
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Build and package
+        if: steps.v.outputs.skip != 'true'
+        env:
+          VER: ${{ steps.v.outputs.ver }}
+        run: |
+          set -e
+          dotnet build SoundtrackFinder_claude/Jellyfin.Plugin.SoundtrackFinder.csproj -c Release -o out
+          TS=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+
+          # meta.json with the build time
+          jq --arg ts "$TS" '.timestamp = $ts' SoundtrackFinder_claude/meta.json > meta.tmp
+          mv meta.tmp SoundtrackFinder_claude/meta.json
+
+          DIR="releases_claude/v$VER"
+          mkdir -p "$DIR" "pkg/SoundtrackFinder_$VER"
+          cp out/Jellyfin.Plugin.SoundtrackFinder.dll SoundtrackFinder_claude/meta.json "pkg/SoundtrackFinder_$VER/"
+          # catalog ZIP: files at the top level
+          (cd "pkg/SoundtrackFinder_$VER" && zip -X -q "$GITHUB_WORKSPACE/$DIR/soundtrack-finder_${VER}_claude.zip" Jellyfin.Plugin.SoundtrackFinder.dll meta.json)
+          # manual ZIP: one folder to unzip into the plugins folder
+          (cd pkg && zip -X -q -r "$GITHUB_WORKSPACE/$DIR/SoundtrackFinder_${VER}_claude.zip" "SoundtrackFinder_$VER")
+
+          SUM=$(md5sum "$DIR/soundtrack-finder_${VER}_claude.zip" | cut -d' ' -f1)
+          jq --arg v "$VER" --arg sum "$SUM" --arg ts "$TS" \
+            '.[0].versions |= map(if .version == $v then (.checksum = $sum | .timestamp = $ts) else . end)' \
+            manifest_claude.json > manifest.tmp
+          mv manifest.tmp manifest_claude.json
+          grep -q '"PENDING"' manifest_claude.json && { echo "manifest still has PENDING entries"; exit 1; } || true
+
+      - name: Commit
+        if: steps.v.outputs.skip != 'true'
+        env:
+          VER: ${{ steps.v.outputs.ver }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add releases_claude manifest_claude.json SoundtrackFinder_claude/meta.json
+          git commit -m "Build Soundtrack Finder $VER"
+          git push

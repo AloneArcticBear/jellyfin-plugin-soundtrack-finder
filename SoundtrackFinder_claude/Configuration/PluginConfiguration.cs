@@ -12,6 +12,18 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets the library ids to scan (empty = all movie/series libraries).</summary>
     public string[] LibraryIds { get; set; } = System.Array.Empty<string>();
 
+    /// <summary>Gets or sets the ids (N format) of series whose episodes are not analyzed automatically.</summary>
+    public string[] ExcludedSeriesIds { get; set; } = System.Array.Empty<string>();
+
+    /// <summary>
+    /// Gets or sets a value indicating whether the fast mode is on: shorter pause between Shazam
+    /// requests (<see cref="FastRequestDelayMs"/>) and two titles analyzed at the same time.
+    /// </summary>
+    public bool FastMode { get; set; }
+
+    /// <summary>Gets or sets the pause between two Shazam requests in fast mode (milliseconds).</summary>
+    public int FastRequestDelayMs { get; set; } = 1500;
+
     /// <summary>Gets or sets the minimum distance between two Shazam snippets in seconds.</summary>
     public int SnippetSpacingSeconds { get; set; } = 25;
 

@@ -1,7 +1,11 @@
 <!-- #claude -->
 # Changelog
 
-All versions target Jellyfin 12.4 (ABI `12.4.0.0`). Downloads (in [`releases_claude`](releases_claude) and in the Jellyfin catalog) are available for 1.0.0.0, 1.2.2.0, 1.2.3.0, 1.3.0.0, 1.3.1.0, 1.3.2.0, 1.4.0.0 and 1.5.0.0 (1.1.x and 1.2.0–1.2.1 are lost); the source code in this repository is the current version.
+All versions target Jellyfin 12.4 (ABI `12.4.0.0`). Downloads (in [`releases_claude`](releases_claude) and in the Jellyfin catalog) are available for 1.0.0.0, 1.2.2.0, 1.2.3.0, 1.3.0.0, 1.3.1.0, 1.3.2.0, 1.4.0.0, 1.5.0.0 and 1.6.0.0 (1.1.x and 1.2.0–1.2.1 are lost); the source code in this repository is the current version.
+
+## 1.6.0.0 – 2026-12-17
+- Choose which series are analyzed: new "Series" list in the settings with the number of analyzed episodes. Unchecked series are skipped by the nightly run and by "Analyze all open titles now"; they are marked "series switched off" in the title list and left out of the progress count. New series are included automatically, and single episodes can still be analyzed by hand.
+- Fast mode: two titles at once and a shorter pause between Shazam requests (setting, 1500 ms by default). Uses more CPU; Shazam may throttle. The progress shows both running titles.
 
 ## 1.5.0.0 – 2026-11-22
 - Preview images from the movie above the timeline, so you see which scene is playing. Cut once with ffmpeg and cached; can be turned off ("Preview images").

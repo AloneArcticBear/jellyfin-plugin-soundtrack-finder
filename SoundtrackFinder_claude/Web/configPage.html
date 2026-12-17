@@ -283,6 +283,9 @@
                 <h4 data-i18n="set.libraries">Bibliotheken</h4>
                 <div class="checkboxList" id="stfLibraries"></div>
                 <div class="fieldDescription" data-i18n="set.librariesHint">Keine Bibliothek ausgewählt = alle Film- und Serienbibliotheken.</div>
+                <h4 data-i18n="set.series">Serien</h4>
+                <div class="checkboxList" id="stfSeries" style="max-height:18em;overflow-y:auto"></div>
+                <div class="fieldDescription" data-i18n="set.seriesHint">Nur angehakte Serien werden nachts und mit „Alle offenen jetzt analysieren“ analysiert. Neue Serien sind automatisch angehakt. Einzelne Folgen kannst du in der Liste trotzdem von Hand analysieren.</div>
                 <h4 data-i18n="set.recognition">Erkennung</h4>
                 <div class="inputContainer">
                     <input is="emby-input" type="number" id="SnippetSpacingSeconds" data-i18n-label="set.spacing" min="5" max="300" label="Mindestabstand zwischen Ausschnitten (Sekunden)">
@@ -301,6 +304,13 @@
                 </div>
                 <div class="inputContainer">
                     <input is="emby-input" type="number" id="MaxItemsPerRun" data-i18n-label="set.maxItems" min="0" max="10000" label="Höchstens Titel pro Nacht (0 = unbegrenzt)">
+                </div>
+                <div class="checkboxContainer">
+                    <label><input is="emby-checkbox" type="checkbox" id="FastMode"><span data-i18n="set.fastMode">⚡ Schnell-Modus</span></label>
+                    <div class="fieldDescription" data-i18n="set.fastModeHint">Zwei Titel gleichzeitig und kürzere Pausen zwischen den Shazam-Anfragen. Deutlich schneller, braucht aber mehr CPU (Abspielen kann ruckeln) und Shazam könnte die Anfragen drosseln.</div>
+                </div>
+                <div class="inputContainer">
+                    <input is="emby-input" type="number" id="FastRequestDelayMs" data-i18n-label="set.fastDelay" min="500" max="60000" label="Pause zwischen Shazam-Anfragen im Schnell-Modus (ms)">
                 </div>
                 <div class="checkboxContainer">
                     <label><input is="emby-checkbox" type="checkbox" id="WriteToOverview"><span data-i18n="set.writeOverview">Songliste an die Beschreibung anhängen</span></label>
