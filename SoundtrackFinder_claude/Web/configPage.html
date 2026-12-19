@@ -302,6 +302,23 @@
                 <div class="inputContainer">
                     <input is="emby-input" type="number" id="MusicSensitivity" data-i18n-label="set.sensitivity" min="1" max="10" label="Empfindlichkeit Musikerkennung (1 = streng, 10 = alles prüfen)">
                 </div>
+                <div class="checkboxContainer">
+                    <label><input is="emby-checkbox" type="checkbox" id="CheckReleaseYear"><span data-i18n="set.yearCheck">Songs verwerfen, die erst nach dem Film bzw. der Folge erschienen sind</span></label>
+                </div>
+                <div class="inputContainer">
+                    <input is="emby-input" type="number" id="ReleaseYearToleranceYears" data-i18n-label="set.yearTolerance" min="0" max="50" label="Toleranz in Jahren (Song darf so viele Jahre jünger sein)">
+                    <div class="fieldDescription" data-i18n="set.yearHint">Shazam nennt bei älteren Songs oft das Jahr einer Neuveröffentlichung oder Compilation. Bei zu vielen falsch verworfenen Songs die Toleranz erhöhen oder die Prüfung abschalten. Gilt bei der nächsten Analyse; „Alle neu analysieren“ wendet es auf bestehende Titel an.</div>
+                </div>
+                <div class="checkboxContainer">
+                    <label><input is="emby-checkbox" type="checkbox" id="UseMusicBrainz"><span data-i18n="set.mbCheck">Vor dem Verwerfen eines Songs sein ursprüngliches Erscheinungsjahr bei MusicBrainz nachschlagen (sendet Interpret und Titel an musicbrainz.org)</span></label>
+                    <div class="fieldDescription" data-i18n="set.mbHint">Shazam nennt manchmal das Jahr einer Compilation oder Neuveröffentlichung. MusicBrainz kennt die früheste Veröffentlichung, solche Songs bleiben dann erhalten. Ergebnisse werden zwischengespeichert; MusicBrainz erlaubt eine Anfrage pro Sekunde, deshalb werden nur Songs nachgeschlagen, die sonst verworfen würden.</div>
+                </div>
+                <div class="inputContainer">
+                    <label class="inputLabel" for="MinSongSeconds"><span data-i18n="set.minLength">Mindestlänge eines Songs</span>: <b id="MinSongSecondsValue"></b></label>
+                    <input type="range" id="MinSongSeconds" min="0" max="180" step="1" style="width:100%">
+                    <div class="fieldDescription" id="MinSongSecondsPreview"></div>
+                    <div class="fieldDescription" data-i18n="set.minLengthHint">Blendet Songs aus, die weniger als so viele Sekunden zu hören waren.</div>
+                </div>
                 <div class="inputContainer">
                     <input is="emby-input" type="number" id="MaxItemsPerRun" data-i18n-label="set.maxItems" min="0" max="10000" label="Höchstens Titel pro Nacht (0 = unbegrenzt)">
                 </div>

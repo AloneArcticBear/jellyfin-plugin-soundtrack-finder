@@ -26,13 +26,15 @@ Find out which songs play in your movies and TV episodes. Soundtrack Finder list
 - **Search and statistics.** Search all titles by song or artist, and see top artists and songs.
 - **For all users.** Every signed-in user can open the Soundtracks page (`/SoundtrackFinder/App`), see the titles their library access allows, and edit and save songs. Changes are recorded with the user's name. Starting analyses and changing settings is limited to admins.
 - **Exclusion list.** Hide false matches such as sound-effect libraries ("Sound Ideas", "ASMR", "Karaoke", …), including from titles that were already analyzed.
+- **Minimum song length.** A slider hides songs that were only heard for a few seconds (first to last recognized sample). Sound effects and background snippets are mostly recognized in a single 12-second sample, real songs in a scene play much longer. Nothing is deleted, so the slider can be moved back and forth, a live preview shows how many songs a value would hide, and it applies to titles that were already analyzed.
+- **Release-year check.** A recognized song is dropped when it came out more than a year (adjustable) after the movie or episode, because it can't be in it. Shazam often reports the year of a compilation or re-release, so before dropping a song the plugin asks [MusicBrainz](https://musicbrainz.org) for its original release year and keeps the song if that fits. Dropped samples show as grey dots on the timeline; the tooltip tells why.
 - **Re-analyze everything.** One button queues every title for a fresh Shazam pass; songs you added or edited by hand are kept.
 - **Languages.** The pages follow each user's Jellyfin language (or the browser's) and have a language picker. Texts that the plugin writes into Jellyfin, such as the link in descriptions and folder names of saved songs, use a language you choose in the settings.
 
 ## Requirements
 
 - **Jellyfin 12.4** (the plugin targets ABI `12.4.0.0` and .NET 10)
-- Internet access from the Jellyfin server to Shazam
+- Internet access from the Jellyfin server to Shazam (and to musicbrainz.org for the optional release-year lookup)
 - The ffmpeg bundled with Jellyfin; no extra setup is needed
 - Optional: a **writable** folder for saved songs that is also added to Jellyfin as a **Music** library
 
@@ -143,6 +145,9 @@ When a recognized song starts, Jellyfin Web shows a short note such as `🎵 Art
 | Pause between requests | 4000 ms | Delay between Shazam requests |
 | Max requests per title | 250 | Upper limit per movie or episode |
 | Music sensitivity | 5 | 1 = strict, 10 = check everything |
+| Drop songs newer than the title | on, 1 year | Drops a match whose release year is more than this many years after the movie's or episode's own year. Unknown years never drop a song; songs added or edited by hand are not checked |
+| Minimum song length | off (0 s) | Slider, 0–180 s. Songs heard for less than this are hidden everywhere (descriptions, timeline lists, "now playing", saved MP3s); nothing is deleted, so lowering it brings them back. Songs added or edited by hand are never hidden. With the default sample spacing one hit is about 12 s, two about 37 s, three about 62 s. Saved MP3 files of hidden songs are removed from the music folder |
+| Look up original year on MusicBrainz | on | Before dropping a song for being too new, asks MusicBrainz for its earliest release. Only songs that would be dropped are looked up (artist and title are sent to musicbrainz.org), and answers are cached |
 | Max titles per night | 0 (unlimited) | Spreads large libraries over several nights |
 | Fast mode | off | Two titles at once and a shorter pause between Shazam requests (1500 ms by default); uses more CPU and Shazam may throttle |
 | Write to overview / link | on / on | Song block in the description, with a link to the timeline |
@@ -165,7 +170,7 @@ When a recognized song starts, Jellyfin Web shows a short note such as `🎵 Art
 
 1. ffmpeg decodes the audio at 16 kHz mono. A simple loudness heuristic finds sections that are probably music.
 2. Inside those sections, short samples are fingerprinted (a C# port of the [SongRec](https://github.com/marin-m/SongRec) signature algorithm) and sent to Shazam.
-3. Neighboring hits of the same track are merged into songs. Manual edits, exclusions and saved MP3s carry over when a title is analyzed again.
+3. Neighboring hits of the same track are merged into songs. Manual edits, exclusions and saved MP3s carry over when a title is analyzed again. Before that, matches released after the title are dropped; if Shazam's year looks too late, MusicBrainz is asked for the original year first.
 4. Results are stored as JSON in the plugin's data folder. The description block is written through Jellyfin's metadata API.
 
 The plugin never downloads music. Saved MP3s are cut from your own media files, so they contain the movie's soundtrack mix, which may include dialogue and sound effects.
@@ -198,7 +203,7 @@ The project references `Jellyfin.Controller` and `Jellyfin.Model` 12.4 from NuGe
 
 ## Disclaimer
 
-This project is not affiliated with Jellyfin, Shazam or Apple. Song recognition uses an unofficial Shazam endpoint that can change or stop working at any time. Keep request rates low (the defaults are deliberately slow) and use the plugin for your personal library only.
+This project is not affiliated with Jellyfin, Shazam or Apple. Song recognition uses an unofficial Shazam endpoint that can change or stop working at any time. Keep request rates low (the defaults are deliberately slow) and use the plugin for your personal library only. The optional release-year lookup uses the public MusicBrainz API (free for non-commercial use) at no more than one request per second, with a User-Agent that points to this repository.
 
 ## License
 

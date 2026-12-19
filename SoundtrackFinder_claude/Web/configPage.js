@@ -2,7 +2,11 @@
 // Soundtrack Finder dashboard page: progress, title list, timeline editor, settings.
 
 const pluginId = '5f3c1a2e-9b7d-4c1e-a8f2-6d0e3b9c7a41';
+<<<<<<< ours
 const cfgNumbers = ['SnippetSpacingSeconds', 'SnippetLengthSeconds', 'RequestDelayMs', 'MaxRequestsPerItem', 'MusicSensitivity', 'MaxItemsPerRun', 'FastRequestDelayMs', 'ExportFadeSeconds', 'ExportBitrateKbps', 'NowPlayingSeconds'];
+=======
+const cfgNumbers = ['SnippetSpacingSeconds', 'SnippetLengthSeconds', 'RequestDelayMs', 'MaxRequestsPerItem', 'MusicSensitivity', 'ReleaseYearToleranceYears', 'MinSongSeconds', 'MaxItemsPerRun', 'ExportFadeSeconds', 'ExportBitrateKbps', 'NowPlayingSeconds'];
+>>>>>>> theirs
 const cfgTexts = ['MusicExportPath', 'ExportAlbumArtist', 'PublicUrl'];
 
 const RULER_H = 26;
@@ -731,8 +735,11 @@ export default function (view) {
 
         $('#tlDots').innerHTML = st.showDots ? it.snippets.map(d => {
             const center = d.start + 6;
-            const cls = d.excluded ? 'excl' : (d.matched ? 'hit' : 'miss');
-            const tip = d.excluded ? T('tl.dotExcluded', { label: d.label }) : (d.matched ? d.label : T('tl.dotNothing'));
+            const cls = (d.excluded || d.yearRejected) ? 'excl' : (d.matched ? 'hit' : 'miss');
+            const withYear = d.releaseYear ? `${d.label} (${d.releaseYear})` : d.label;
+            const tip = d.excluded ? T('tl.dotExcluded', { label: d.label })
+                : d.yearRejected ? T('tl.dotYear', { label: d.label, year: d.releaseYear })
+                : (d.matched ? (d.shazamYear ? T('tl.dotYearCorrected', { label: d.label, year: d.releaseYear, shazam: d.shazamYear }) : withYear) : T('tl.dotNothing'));
             return `<div class="tl-dot ${cls}" data-t="${d.start}" style="left:${center * pps}px" title="${fmtTime(d.start)}: ${esc(tip)}"></div>`;
         }).join('') : '';
 
@@ -1375,6 +1382,32 @@ export default function (view) {
     }
 
     // ===================== settings =====================
+    let minLengthTimer = null;
+    function updateMinLength() {
+        const slider = $('#MinSongSeconds');
+        const v = Number(slider.value) || 0;
+        $('#MinSongSecondsValue').textContent = v > 0 ? `${v} s` : T('set.minLengthOff');
+        const box = $('#MinSongSecondsPreview');
+        clearTimeout(minLengthTimer);
+        if (v <= 0) {
+            box.textContent = '';
+            return;
+        }
+
+        // live preview of what this value would hide (changes nothing until saved)
+        minLengthTimer = setTimeout(async () => {
+            try {
+                const r = await call('GET', 'Songs/LengthPreview?seconds=' + v, undefined, true);
+                if (Number(slider.value) !== v) return; // slider already moved on
+                let text = T('set.minLengthPreview', { hidden: r.hidden, total: r.total, titles: r.titles });
+                if (r.saved > 0) text += ' ' + T('set.minLengthSaved', { saved: r.saved });
+                box.textContent = text;
+            } catch {
+                box.textContent = '';
+            }
+        }, 250);
+    }
+
     async function loadConfig() {
         const [config, libs, series] = await Promise.all([
             ApiClient.getPluginConfiguration(pluginId),
@@ -1385,6 +1418,10 @@ export default function (view) {
         cfgTexts.forEach(f => { $('#' + f).value = config[f] || ''; });
         $('#WriteToOverview').checked = config.WriteToOverview;
         $('#OverviewLink').checked = config.OverviewLink;
+        $('#CheckReleaseYear').checked = config.CheckReleaseYear !== false;
+        $('#UseMusicBrainz').checked = config.UseMusicBrainz !== false;
+        $('#MinSongSeconds').oninput = updateMinLength;
+        updateMinLength();
         $('#NowPlayingEnabled').checked = config.NowPlayingEnabled;
         $('#FastMode').checked = !!config.FastMode;
         $('#stfSeries').innerHTML = series.length ? series.map(x => `
@@ -1411,6 +1448,8 @@ export default function (view) {
             cfgTexts.forEach(f => { config[f] = $('#' + f).value.trim(); });
             config.WriteToOverview = $('#WriteToOverview').checked;
             config.OverviewLink = $('#OverviewLink').checked;
+            config.CheckReleaseYear = $('#CheckReleaseYear').checked;
+            config.UseMusicBrainz = $('#UseMusicBrainz').checked;
             config.NowPlayingEnabled = $('#NowPlayingEnabled').checked;
             config.FastMode = $('#FastMode').checked;
             if (view.querySelector('.stf-series')) config.ExcludedSeriesIds = [...view.querySelectorAll('.stf-series:not(:checked)')].map(c => c.value);
