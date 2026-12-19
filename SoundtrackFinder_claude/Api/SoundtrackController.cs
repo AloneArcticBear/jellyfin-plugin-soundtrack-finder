@@ -413,7 +413,7 @@ public class SoundtrackController : ControllerBase
             error = r.Error,
             requests = r.Requests,
             musicSegments = r.MusicSegments.Select(m => new { start = m.Start, end = m.End }),
-            snippets = r.Snippets.Select(s => new { start = s.Start, matched = s.Matched, excluded = s.Excluded, label = s.Label }),
+            snippets = r.Snippets.Select(s => new { start = s.Start, matched = s.Matched, excluded = s.Excluded, yearRejected = s.YearRejected, releaseYear = s.ReleaseYear, shazamYear = s.ShazamYear, label = s.Label }),
             songs = r.VisibleSongs.Select(s => new
             {
                 id = s.Id,
@@ -902,6 +902,37 @@ public class SoundtrackController : ControllerBase
         var ids = dto?.SongIds is { Count: > 0 } list ? list : null;
         int removed = await _exporter.UnexportItemAsync(item, ids, ct).ConfigureAwait(false);
         return new { removed };
+    }
+
+    /// <summary>Shows how many songs a minimum song length would hide. Changes nothing.</summary>
+    /// <param name="seconds">The minimum length to try.</param>
+    [HttpGet("Songs/LengthPreview")]
+    [Authorize(Policy = Policies.RequiresElevation)]
+    public ActionResult<object> LengthPreview([FromQuery] int seconds)
+    {
+        seconds = Math.Clamp(seconds, 0, 3600);
+        int total = 0;
+        int hidden = 0;
+        int saved = 0;
+        var titles = new HashSet<Guid>();
+        foreach (var r in _store.All())
+        {
+            foreach (var s in r.Songs.Where(s => !s.Deleted))
+            {
+                total++;
+                if (seconds > 0 && !s.Manual && (s.EndSeconds - s.StartSeconds) < seconds)
+                {
+                    hidden++;
+                    titles.Add(r.ItemId);
+                    if (!string.IsNullOrEmpty(s.ExportedPath))
+                    {
+                        saved++;
+                    }
+                }
+            }
+        }
+
+        return new { seconds, total, hidden, titles = titles.Count, saved };
     }
 
     /// <summary>Adds an entry to the exclusion list and removes matching recognized songs everywhere.</summary>

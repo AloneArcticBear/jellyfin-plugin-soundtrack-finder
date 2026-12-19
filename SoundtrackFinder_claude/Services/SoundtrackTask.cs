@@ -63,6 +63,7 @@ public class ServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddHttpClient("SoundtrackFinder");
         serviceCollection.AddSingleton<ResultStore>();
         serviceCollection.AddSingleton<ShazamClient>();
+        serviceCollection.AddSingleton<MusicBrainzClient>();
         serviceCollection.AddSingleton<MusicExporter>();
         serviceCollection.AddSingleton<AnalysisService>();
         serviceCollection.AddHostedService(sp => sp.GetRequiredService<AnalysisService>());

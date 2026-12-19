@@ -36,6 +36,7 @@ public sealed class AnalysisService : IHostedService, IDisposable
     private readonly IMediaEncoder _mediaEncoder;
     private readonly IApplicationPaths _paths;
     private readonly ShazamClient _shazam;
+    private readonly MusicBrainzClient _musicBrainz;
     private readonly ResultStore _store;
     private readonly MusicExporter _exporter;
     private readonly ILogger<AnalysisService> _logger;
@@ -54,7 +55,7 @@ public sealed class AnalysisService : IHostedService, IDisposable
     private Task[] _workers = Array.Empty<Task>();
 
     /// <summary>Initializes a new instance of the <see cref="AnalysisService"/> class.</summary>
-    public AnalysisService(ILibraryManager libraryManager, IMediaEncoder mediaEncoder, IApplicationPaths paths, ShazamClient shazam, ResultStore store, MusicExporter exporter, ILogger<AnalysisService> logger, IServerConfigurationManager? serverConfig = null)
+    public AnalysisService(ILibraryManager libraryManager, IMediaEncoder mediaEncoder, IApplicationPaths paths, ShazamClient shazam, MusicBrainzClient musicBrainz, ResultStore store, MusicExporter exporter, ILogger<AnalysisService> logger, IServerConfigurationManager? serverConfig = null)
     {
         if (serverConfig != null)
         {
@@ -65,6 +66,7 @@ public sealed class AnalysisService : IHostedService, IDisposable
         _mediaEncoder = mediaEncoder;
         _paths = paths;
         _shazam = shazam;
+        _musicBrainz = musicBrainz;
         _store = store;
         _exporter = exporter;
         _logger = logger;
@@ -328,6 +330,9 @@ public sealed class AnalysisService : IHostedService, IDisposable
             run.Phase = "phase.shazam";
             var hits = new List<(double Time, ShazamMatch Match)>();
             var snippetInfos = new List<SnippetInfo>();
+            int? mediaYear = cfg.CheckReleaseYear ? GetMediaYear(item) : null;
+            var rejectedKeys = new HashSet<string>();
+            var correctedKeys = new HashSet<string>();
             for (int i = 0; i < snippets.Count; i++)
             {
                 ct.ThrowIfCancellationRequested();
@@ -336,14 +341,51 @@ public sealed class AnalysisService : IHostedService, IDisposable
                     var m = await _shazam.RecognizeAsync(snippets[i].SignatureUri, snippets[i].SampleMs, delayMs, ct).ConfigureAwait(false);
                     requests++;
                     bool excluded = m != null && IsExcluded(m.Artist, m.Title);
+                    int? songYear = m?.ReleaseYear;
+                    int? shazamYear = null;
+                    bool yearRejected = m != null && !excluded && IsReleasedAfter(songYear, mediaYear, cfg.ReleaseYearToleranceYears);
+                    if (yearRejected && cfg.UseMusicBrainz && m != null)
+                    {
+                        // Shazam often reports a compilation's or re-release's year: ask MusicBrainz for the earliest release.
+                        // It can only lower the year, so it can rescue a song but never get one dropped.
+                        var mbYear = await _musicBrainz.GetOriginalYearAsync(m, ct).ConfigureAwait(false);
+                        if (mbYear.HasValue && songYear.HasValue && mbYear.Value < songYear.Value)
+                        {
+                            shazamYear = songYear;
+                            songYear = mbYear;
+                            yearRejected = IsReleasedAfter(songYear, mediaYear, cfg.ReleaseYearToleranceYears);
+                            if (correctedKeys.Add(m.Key))
+                            {
+                                _logger.LogInformation(
+                                    "Soundtrack Finder: \"{Song}\": Shazam nannte {ShazamYear}, MusicBrainz kennt {MusicBrainzYear}",
+                                    m.Artist + " – " + m.Title,
+                                    shazamYear,
+                                    songYear);
+                            }
+                        }
+                    }
+
                     snippetInfos.Add(new SnippetInfo
                     {
                         Start = snippets[i].StartSeconds,
                         Matched = m != null,
                         Excluded = excluded,
+                        ReleaseYear = songYear,
+                        ShazamYear = shazamYear,
+                        YearRejected = yearRejected,
                         Label = m == null ? null : (string.IsNullOrEmpty(m.Artist) ? m.Title : m.Artist + " – " + m.Title)
                     });
-                    if (m != null && !excluded)
+                    if (yearRejected && m != null && rejectedKeys.Add(m.Key))
+                    {
+                        _logger.LogInformation(
+                            "Soundtrack Finder: \"{Song}\" ({SongYear}) verworfen – erschien nach {Name} ({MediaYear})",
+                            m.Artist + " – " + m.Title,
+                            songYear,
+                            CurrentItem,
+                            mediaYear);
+                    }
+
+                    if (m != null && !excluded && !yearRejected)
                     {
                         hits.Add((snippets[i].StartSeconds, m));
                     }
@@ -431,6 +473,23 @@ public sealed class AnalysisService : IHostedService, IDisposable
             _runLock.Release();
         }
     }
+
+    /// <summary>Gets the year the movie or episode came out (premiere date first, production year as fallback), or null if unknown.</summary>
+    /// <param name="item">Movie or episode.</param>
+    public static int? GetMediaYear(BaseItem item)
+    {
+        int? year = item.PremiereDate?.Year ?? item.ProductionYear;
+        return year is >= 1850 ? year : null;
+    }
+
+    /// <summary>
+    /// Checks whether a song came out too long after the title to be part of it. Unknown years never reject.
+    /// </summary>
+    /// <param name="songYear">Release year Shazam reported.</param>
+    /// <param name="mediaYear">Year of the movie or episode.</param>
+    /// <param name="toleranceYears">How many years newer the song may be.</param>
+    public static bool IsReleasedAfter(int? songYear, int? mediaYear, int toleranceYears)
+        => songYear.HasValue && mediaYear.HasValue && songYear.Value > mediaYear.Value + Math.Max(0, toleranceYears);
 
     private static bool Overlaps(SongEntry a, SongEntry b)
         => a.StartSeconds < b.EndSeconds && b.StartSeconds < a.EndSeconds;
@@ -680,6 +739,56 @@ public sealed class AnalysisService : IHostedService, IDisposable
         }
     }
 
+    /// <summary>
+    /// Deletes the saved MP3 files of songs that the minimum song length now hides, so they don't stay in the
+    /// music folder. The songs themselves are kept; after lowering the setting they can be saved again.
+    /// </summary>
+    /// <returns>Number of removed files.</returns>
+    private async Task<int> RemoveHiddenExportsAsync(CancellationToken ct)
+    {
+        await _maintenanceLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            int removed = 0;
+            foreach (var r in _store.All())
+            {
+                var hidden = r.Songs.Where(s => !s.Deleted && s.TooShort && !string.IsNullOrEmpty(s.ExportedPath)).Select(s => s.Id).ToHashSet();
+                if (hidden.Count == 0)
+                {
+                    continue;
+                }
+
+                var files = new List<string>();
+                _store.Update(r.ItemId, x =>
+                {
+                    foreach (var s in x.Songs.Where(s => hidden.Contains(s.Id)))
+                    {
+                        if (!string.IsNullOrEmpty(s.ExportedPath))
+                        {
+                            files.Add(s.ExportedPath);
+                        }
+
+                        s.ExportedPath = null;
+                        s.ExportedSignature = null;
+                    }
+                });
+                files.ForEach(f => _exporter.DeleteFile(f));
+                removed += files.Count;
+            }
+
+            if (removed > 0)
+            {
+                _logger.LogInformation("Soundtrack Finder: {Count} gespeicherte Dateien zu kurzer Songs entfernt", removed);
+            }
+
+            return removed;
+        }
+        finally
+        {
+            _maintenanceLock.Release();
+        }
+    }
+
     private void OnConfigurationChanged(object? sender, MediaBrowser.Model.Plugins.BasePluginConfiguration e)
         => _ = Task.Run(() => RefreshAllOverviewsAsync(TimeSpan.FromSeconds(2), CancellationToken.None));
 
@@ -693,6 +802,7 @@ public sealed class AnalysisService : IHostedService, IDisposable
         {
             await Task.Delay(delay, ct).ConfigureAwait(false);
             await ApplyExclusionsAsync(ct).ConfigureAwait(false);
+            await RemoveHiddenExportsAsync(ct).ConfigureAwait(false);
             int changed = 0;
             foreach (var r in _store.All().Where(r => r.Songs.Count > 0))
             {

@@ -5,6 +5,7 @@ using System.Net;
 using System.Net.Http;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
@@ -12,7 +13,7 @@ using Microsoft.Extensions.Logging;
 namespace Jellyfin.Plugin.SoundtrackFinder.Services;
 
 /// <summary>Result of one Shazam lookup.</summary>
-internal sealed record ShazamMatch(string Key, string Title, string Artist, string? AppleMusicUrl, string? ShazamUrl);
+internal sealed record ShazamMatch(string Key, string Title, string Artist, string? AppleMusicUrl, string? ShazamUrl, int? ReleaseYear = null, string? Isrc = null);
 
 /// <summary>
 /// Talks to the (unofficial) Shazam recognition endpoint.
@@ -117,6 +118,7 @@ public sealed class ShazamClient
         string title = track.TryGetProperty("title", out var t) ? t.GetString() ?? string.Empty : string.Empty;
         string artist = track.TryGetProperty("subtitle", out var s) ? s.GetString() ?? string.Empty : string.Empty;
         string? shazamUrl = track.TryGetProperty("url", out var u) ? u.GetString() : null;
+        string? isrc = track.TryGetProperty("isrc", out var isrcEl) && isrcEl.ValueKind == JsonValueKind.String ? isrcEl.GetString() : null;
 
         string? apple = null;
         if (track.TryGetProperty("hub", out var hub))
@@ -129,7 +131,78 @@ public sealed class ShazamClient
             key = (artist + "|" + title).ToLowerInvariant();
         }
 
-        return string.IsNullOrEmpty(title) ? null : new ShazamMatch(key, title, artist, apple, shazamUrl);
+        return string.IsNullOrEmpty(title) ? null : new ShazamMatch(key, title, artist, apple, shazamUrl, FindReleaseYear(track), isrc);
+    }
+
+    // a bare year or a date: "2003", "2003-05-12", "2003.05.12", "12.05.2003", "5/12/2003"
+    private static readonly Regex DatePattern = new(
+        @"^(?:(\d{4})(?:[-/.]\d{1,2}(?:[-/.]\d{1,2})?)?|\d{1,2}[-/.]\d{1,2}[-/.](\d{4}))$",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// Reads the release year from the track's metadata (sections[].metadata[] with title/text pairs).
+    /// The labels are localized (the request is sent as de/DE, so "Released" arrives as "Veröffentlicht"),
+    /// so a known label is preferred but not required: otherwise the last metadata entry that is just a
+    /// year or a date wins (Shazam lists album, label, release in that order).
+    /// </summary>
+    private static int? FindReleaseYear(JsonElement track)
+    {
+        if (!track.TryGetProperty("sections", out var sections) || sections.ValueKind != JsonValueKind.Array)
+        {
+            return null;
+        }
+
+        int? lastDate = null;
+        foreach (var section in sections.EnumerateArray())
+        {
+            if (section.ValueKind != JsonValueKind.Object
+                || !section.TryGetProperty("metadata", out var meta)
+                || meta.ValueKind != JsonValueKind.Array)
+            {
+                continue;
+            }
+
+            foreach (var entry in meta.EnumerateArray())
+            {
+                if (entry.ValueKind != JsonValueKind.Object
+                    || !entry.TryGetProperty("text", out var textEl)
+                    || textEl.ValueKind != JsonValueKind.String)
+                {
+                    continue;
+                }
+
+                var year = ParseYear(textEl.GetString());
+                if (year == null)
+                {
+                    continue;
+                }
+
+                var label = entry.TryGetProperty("title", out var titleEl) && titleEl.ValueKind == JsonValueKind.String
+                    ? titleEl.GetString() ?? string.Empty
+                    : string.Empty;
+                if (label.Contains("releas", StringComparison.OrdinalIgnoreCase)
+                    || label.Contains("veröffentlich", StringComparison.OrdinalIgnoreCase))
+                {
+                    return year;
+                }
+
+                lastDate = year;
+            }
+        }
+
+        return lastDate;
+    }
+
+    private static int? ParseYear(string? text)
+    {
+        var m = DatePattern.Match((text ?? string.Empty).Trim());
+        if (!m.Success)
+        {
+            return null;
+        }
+
+        var y = int.Parse(m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture);
+        return y is >= 1850 and <= 2200 ? y : null;
     }
 
     private static string? FindAppleUrl(JsonElement el)

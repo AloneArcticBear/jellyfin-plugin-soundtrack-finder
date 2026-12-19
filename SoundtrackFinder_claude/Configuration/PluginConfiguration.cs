@@ -39,6 +39,29 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets the music detection sensitivity (1 = strict, 10 = everything is music).</summary>
     public int MusicSensitivity { get; set; } = 5;
 
+    /// <summary>
+    /// Gets or sets a value indicating whether recognized songs that were released after the movie or episode
+    /// are dropped (a song from 2003 cannot be in a film from 1999).
+    /// </summary>
+    public bool CheckReleaseYear { get; set; } = true;
+
+    /// <summary>Gets or sets how many years a song may be newer than the title before it is dropped.</summary>
+    public int ReleaseYearToleranceYears { get; set; } = 1;
+
+    /// <summary>
+    /// Gets or sets a value indicating whether MusicBrainz is asked for the original release year of a song
+    /// before it is dropped for being too new (Shazam often reports the year of a compilation or re-release).
+    /// Sends artist and title of those songs to musicbrainz.org.
+    /// </summary>
+    public bool UseMusicBrainz { get; set; } = true;
+
+    /// <summary>
+    /// Gets or sets how many seconds a recognized song must be heard (first to last recognized sample) to be listed.
+    /// Shorter songs are hidden, not deleted, so the setting can be changed back and forth.
+    /// Songs the user added or edited are never hidden. 0 = off.
+    /// </summary>
+    public int MinSongSeconds { get; set; } = 0;
+
     /// <summary>Gets or sets a value indicating whether the song list is written into the overview.</summary>
     public bool WriteToOverview { get; set; } = true;
 

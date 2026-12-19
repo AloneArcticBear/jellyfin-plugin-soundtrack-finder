@@ -57,6 +57,21 @@ public class SongEntry
     /// <summary>Gets or sets the content signature at export time (to detect later edits).</summary>
     public string? ExportedSignature { get; set; }
 
+    /// <summary>
+    /// Gets a value indicating whether the "minimum song length" setting hides this song (heard for fewer seconds
+    /// than the setting, first to last recognized sample). Songs the user added or edited are never hidden.
+    /// Computed from the current setting, so changing the setting needs no re-analysis.
+    /// </summary>
+    [JsonIgnore]
+    public bool TooShort
+    {
+        get
+        {
+            int min = Plugin.Instance?.Configuration.MinSongSeconds ?? 0;
+            return min > 0 && !Manual && (EndSeconds - StartSeconds) < min;
+        }
+    }
+
     /// <summary>Gets the signature of the exportable content.</summary>
     [JsonIgnore]
     public string ContentSignature => string.Join(
@@ -91,6 +106,15 @@ public class SnippetInfo
 
     /// <summary>Gets or sets a value indicating whether the match was dropped because of the exclusion list.</summary>
     public bool Excluded { get; set; }
+
+    /// <summary>Gets or sets the release year used for the check: Shazam's, or MusicBrainz's when that is earlier (null = unknown).</summary>
+    public int? ReleaseYear { get; set; }
+
+    /// <summary>Gets or sets the year Shazam reported when MusicBrainz knew an earlier one (then <see cref="ReleaseYear"/> is MusicBrainz's year).</summary>
+    public int? ShazamYear { get; set; }
+
+    /// <summary>Gets or sets a value indicating whether the match was dropped because the song is newer than the title.</summary>
+    public bool YearRejected { get; set; }
 }
 
 /// <summary>Analysis result of one movie or episode.</summary>
@@ -126,9 +150,9 @@ public class ItemResult
     /// <summary>Gets or sets the snippets sent to Shazam.</summary>
     public List<SnippetInfo> Snippets { get; set; } = new();
 
-    /// <summary>Gets the visible songs ordered by time.</summary>
+    /// <summary>Gets the visible songs ordered by time (not deleted, not hidden by the minimum song length).</summary>
     [JsonIgnore]
-    public IEnumerable<SongEntry> VisibleSongs => Songs.Where(s => !s.Deleted).OrderBy(s => s.StartSeconds).ThenBy(s => s.EndSeconds);
+    public IEnumerable<SongEntry> VisibleSongs => Songs.Where(s => !s.Deleted && !s.TooShort).OrderBy(s => s.StartSeconds).ThenBy(s => s.EndSeconds);
 }
 
 /// <summary>
